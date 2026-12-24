@@ -888,7 +888,7 @@ static void showAbout() {
         NSView *content = panel.contentView;
 
         // Header (mirror "Notepad++ %s Plugin v%d.%d.%d").
-        NSTextField *header = [NSTextField labelWithString:@"Nextpad++ AutoEolFormat Plugin v1.0.4"];
+        NSTextField *header = [NSTextField labelWithString:@"Nextpad++ AutoEolFormat Plugin v1.0.0"];
         header.font = [NSFont boldSystemFontOfSize:14];
         header.frame = NSMakeRect(20, 150, 380, 22);
         [content addSubview:header];
