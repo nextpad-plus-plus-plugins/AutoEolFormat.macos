@@ -32,16 +32,17 @@
 //   VCL TfrmSettings / TfrmAbout      → programmatic AppKit modal NSWindow/NSPanel
 //   GetPluginConfigDir                → NPPM_GETPLUGINSCONFIGDIR
 //
-// ── HOST LIMITATION (documented, worked around — NO host change) ──────────────
+// ── EOL apply route (direct Scintilla, works on every host version) ──────────
 // The Windows plugin applies the EOL by sending IDM_FORMAT_TODOS/TOUNIX/TOMAC via
-// NPPM_MENUCOMMAND. On this macOS host NPPM_MENUCOMMAND honours only a small
-// built-in IDM whitelist and will NOT invoke those three commands. So instead we
-// apply the EOL directly through Scintilla with SCI_CONVERTEOLS (convert the whole
-// document's existing line endings) + SCI_SETEOLMODE (set the mode for new text),
-// reached via nppData._sendMessage. This is the established working route on this
-// host (NppEditorConfig.macos does exactly this) and is functionally identical to
-// what IDM_FORMAT_TO* does on Windows. The host's tab/status-bar EOL indicator is
-// driven by Scintilla, so it updates as expected.
+// NPPM_MENUCOMMAND. Newer macOS hosts dispatch the full IDM command map, but the
+// direct Scintilla route — SCI_CONVERTEOLS (convert the whole document's existing
+// line endings) + SCI_SETEOLMODE (mode for new text) — is version-agnostic (works
+// unchanged on 1.1.3/1.1.4) and functionally identical to what IDM_FORMAT_TO*
+// does on Windows, so we keep it. (NppEditorConfig.macos uses the same route.)
+// The host's tab/status-bar EOL indicator is driven by Scintilla, so it updates
+// as expected. In a split view showing the SAME document cloned, the EOL mode is
+// also applied to the sibling pane (doc-pointer-matched), since eolMode is a
+// per-view setting while the converted text is shared.
 
 #include "NppPluginInterfaceMac.h"
 #include "Scintilla.h"
@@ -389,6 +390,20 @@ static void switchToEolFormat(int classIdx) {
     sci(h, SCI_CONVERTEOLS, (uintptr_t)mode);
     sci(h, SCI_SETEOLMODE,  (uintptr_t)mode);
     sci(h, SCI_ENDUNDOACTION);
+
+    // Split-view clone: eolMode is per VIEW, the text is per document. If the
+    // other pane shows the same document (doc pointers match), set its mode
+    // too so text typed there uses the new EOL. Safe on every host: if the
+    // other handle routes nowhere its doc pointer reads 0 and never matches.
+    NppHandle other = (h == nppData._scintillaMainHandle)
+                          ? nppData._scintillaSecondHandle
+                          : nppData._scintillaMainHandle;
+    if (other && other != h) {
+        intptr_t docA = sci(h, SCI_GETDOCPOINTER);
+        intptr_t docB = sci(other, SCI_GETDOCPOINTER);
+        if (docA != 0 && docA == docB)
+            sci(other, SCI_SETEOLMODE, (uintptr_t)mode);
+    }
 }
 
 // CheckBufferChanges: convert the EOL only if this (buffer, filename) pair hasn't
@@ -931,6 +946,7 @@ extern "C" NPP_EXPORT FuncItem *getFuncsArray(int *nbF) { *nbF = nbFunc; return 
 
 // Event handling — direct map of the DoNppn* overrides in Main.pas.
 extern "C" NPP_EXPORT void beNotified(SCNotification *n) {
+    if (!n) return;
     switch (n->nmhdr.code) {
         case NPPN_READY:                 // DoNppnReady
             loadSettings();
@@ -967,7 +983,14 @@ extern "C" NPP_EXPORT void beNotified(SCNotification *n) {
             if (!g_blockEvents) checkFileChanges();
             break;
         case NPPN_FILEBEFORECLOSE:       // DoNppnFileBeforeClose
-            if (!g_blockEvents) removeCurrentBufferFromCatalog();
+        case NPPN_FILECLOSED:
+            // Evict by the notification's buffer id, NOT the current buffer:
+            // on this host the closing tab need not be current (background-tab
+            // close, window-close loop). FILEBEFORECLOSE only exists on hosts
+            // >= 1.1.5; FILECLOSED covers 1.1.4 and older (the double erase on
+            // new hosts is a harmless no-op). Without eviction a recycled
+            // buffer pointer could make the catalog skip a due conversion.
+            if (!g_blockEvents) g_buffers.erase((intptr_t)n->nmhdr.idFrom);
             break;
 
         default:
